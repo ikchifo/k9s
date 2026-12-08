@@ -4,6 +4,7 @@
 package watch
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -153,11 +154,46 @@ func (f *Factory) Get(gvr *client.GVR, fqn string, wait bool, _ labels.Selector)
 	}
 
 	waitForSync(inf)
+	if !inf.Informer().HasSynced() {
+		// Cold cache on a large LIST would report not found, so ask the api server.
+		return f.getLive(gvr, ns, n)
+	}
 	if client.IsClusterScoped(ns) {
 		return inf.Lister().Get(n)
 	}
 
 	return inf.Lister().ByNamespace(ns).Get(n)
+}
+
+// getLive reads a resource from the api server, bypassing the informer cache.
+// Pods come back typed, matching what the pod informer serves.
+func (f *Factory) getLive(gvr *client.GVR, ns, n string) (runtime.Object, error) {
+	ctx := context.Background()
+	if gvr == client.PodGVR {
+		f.mx.Lock()
+		cs, err := f.podDial()
+		f.mx.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		p, err := cs.CoreV1().Pods(ns).Get(ctx, n, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		_, _ = typedPodTransform(p)
+
+		return p, nil
+	}
+
+	dial, err := f.client.DynDial()
+	if err != nil {
+		return nil, err
+	}
+	if client.IsClusterScoped(ns) {
+		return dial.Resource(gvr.GVR()).Get(ctx, n, metav1.GetOptions{})
+	}
+
+	return dial.Resource(gvr.GVR()).Namespace(ns).Get(ctx, n, metav1.GetOptions{})
 }
 
 // waitForSync hangs until the informer is synced or the wait time is up.

@@ -480,7 +480,7 @@ func (t *Table) UpdateUI(cdata, data *model1.TableData) {
 			t.resetRow(row + 1)
 			return true
 		}
-		t.buildRow(row+1, re, ore, cdata.Header(), pads)
+		t.buildRow(row+1, &re, &ore, cdata.Header(), pads)
 
 		return true
 	})
@@ -489,7 +489,7 @@ func (t *Table) UpdateUI(cdata, data *model1.TableData) {
 	t.UpdateTitle()
 }
 
-func (t *Table) buildRow(r int, re, ore model1.RowEvent, h model1.Header, pads MaxyPad) {
+func (t *Table) buildRow(r int, re, ore *model1.RowEvent, h model1.Header, pads MaxyPad) {
 	color := model1.DefaultColorer
 	if t.colorerFn != nil {
 		color = t.colorerFn
@@ -497,7 +497,7 @@ func (t *Table) buildRow(r int, re, ore model1.RowEvent, h model1.Header, pads M
 
 	var col int
 	ns := t.GetModel().GetNamespace()
-	fgColor := color(ns, h, &re)
+	fgColor := color(ns, h, re)
 	if t.IsMarked(re.Row.ID) {
 		fgColor = t.styles.Table().MarkColor.Color()
 	}

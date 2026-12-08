@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/derailed/k9s/internal/client"
 	"github.com/derailed/k9s/internal/config"
@@ -570,6 +571,55 @@ func BenchmarkFilter(b *testing.B) {
 			for b.Loop() {
 				data.Filter(FilterOpts{Filter: q})
 			}
+		})
+	}
+}
+
+func TestTableDataSortAge(t *testing.T) {
+	now := time.Now()
+	header := Header{
+		HeaderColumn{Name: "NAME"},
+		HeaderColumn{Name: "AGE", Attrs: Attrs{Time: true}},
+	}
+	ids := func(td *TableData) []string {
+		var out []string
+		td.RowsRange(func(_ int, re RowEvent) bool {
+			out = append(out, re.Row.ID)
+			return true
+		})
+		return out
+	}
+
+	uu := map[string]struct {
+		rows []Row
+		e    []string
+	}{
+		"same_text_uses_timestamp": {
+			rows: []Row{
+				{ID: "a", Fields: Fields{"a", "12m"}, Age: now.Add(-12*time.Minute - 45*time.Second)},
+				{ID: "b", Fields: Fields{"b", "12m"}, Age: now.Add(-12*time.Minute - 15*time.Second)},
+			},
+			e: []string{"b", "a"},
+		},
+		"missing_timestamp_uses_text": {
+			rows: []Row{
+				{ID: "a", Fields: Fields{"a", "10m"}, Age: now.Add(-10 * time.Minute)},
+				{ID: "b", Fields: Fields{"b", "2m"}},
+				{ID: "c", Fields: Fields{"c", "5m"}, Age: now.Add(-5 * time.Minute)},
+			},
+			e: []string{"b", "c", "a"},
+		},
+	}
+
+	for k, u := range uu {
+		t.Run(k, func(t *testing.T) {
+			re := NewRowEvents(len(u.rows))
+			for _, r := range u.rows {
+				re.Add(&RowEvent{Row: r})
+			}
+			td := NewTableDataWithRows(client.NewGVR("test"), header, re)
+			td.Sort(SortColumn{Name: "AGE", ASC: true})
+			assert.Equal(t, u.e, ids(td))
 		})
 	}
 }

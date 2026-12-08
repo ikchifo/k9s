@@ -87,11 +87,11 @@ func NewTableDataFromTable(td *TableData) *TableData {
 	return t
 }
 
-func (t *TableData) AddRow(re RowEvent) {
+func (t *TableData) AddRow(re *RowEvent) {
 	t.rowEvents.Add(re)
 }
 
-func (t *TableData) SetRow(idx int, re RowEvent) {
+func (t *TableData) SetRow(idx int, re *RowEvent) {
 	t.rowEvents.Set(idx, re)
 }
 
@@ -118,6 +118,7 @@ func (t *TableData) Sort(sc SortColumn) {
 		col.Time,
 		col.MX,
 		col.Capacity,
+		sc.Name == ageCol,
 		sc.ASC,
 	)
 }
@@ -217,7 +218,7 @@ func (t *TableData) rxFilter(q string, inverse bool) (*RowEvents, error) {
 			match = rx.Match(buf)
 		}
 		if (inverse && !match) || (!inverse && match) {
-			rr.Add(re)
+			rr.Add(&re)
 		}
 
 		return true
@@ -286,7 +287,7 @@ func (t *TableData) fuzzyFilter(q string) *RowEvents {
 		if re, ok := t.rowEvents.At(m.Index); !ok {
 			slog.Error("Unable to find event for index in fuzzfilter", slogs.Index, m.Index)
 		} else {
-			rr.Add(re)
+			rr.Add(&re)
 		}
 	}
 
@@ -301,7 +302,7 @@ func (t *TableData) filterToast() *RowEvents {
 	}
 	t.rowEvents.Range(func(_ int, re RowEvent) bool {
 		if re.Row.Fields[idx] != "" {
-			rr.Add(re)
+			rr.Add(&re)
 		}
 		return true
 	})
@@ -528,7 +529,8 @@ func (t *TableData) Update(rows Rows) bool {
 	for _, row := range rows {
 		kk.Insert(row.ID)
 		if empty {
-			t.rowEvents.Add(NewRowEvent(EventAdd, row))
+			re := NewRowEvent(EventAdd, row)
+			t.rowEvents.Add(&re)
 			changed = true
 			continue
 		}
@@ -536,7 +538,8 @@ func (t *TableData) Update(rows Rows) bool {
 			changed = t.mergeRow(index, row) || changed
 			continue
 		}
-		t.rowEvents.Add(NewRowEvent(EventAdd, row))
+		re := NewRowEvent(EventAdd, row)
+		t.rowEvents.Add(&re)
 		changed = true
 	}
 	n := t.rowEvents.Len()
@@ -566,7 +569,7 @@ func (t *TableData) mergeRow(index int, row Row) bool {
 	} else {
 		ev = NewRowEventWithDeltas(row, delta)
 	}
-	t.rowEvents.Set(index, ev)
+	t.rowEvents.Set(index, &ev)
 
 	return true
 }

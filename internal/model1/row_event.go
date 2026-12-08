@@ -42,7 +42,7 @@ func NewRowEventWithDeltas(row Row, delta DeltaRow) RowEvent {
 }
 
 // Clone returns a row event deep copy.
-func (r RowEvent) Clone() RowEvent {
+func (r *RowEvent) Clone() RowEvent {
 	return RowEvent{
 		Kind:   r.Kind,
 		Row:    r.Row.Clone(),
@@ -51,7 +51,7 @@ func (r RowEvent) Clone() RowEvent {
 }
 
 // Customize returns a new subset based on the given column indices.
-func (r RowEvent) Customize(cols []int) RowEvent {
+func (r *RowEvent) Customize(cols []int) RowEvent {
 	delta := r.Deltas
 	if !r.Deltas.IsBlank() {
 		delta = make(DeltaRow, len(cols))
@@ -66,13 +66,13 @@ func (r RowEvent) Customize(cols []int) RowEvent {
 }
 
 // ExtractHeaderLabels extract collection of fields into header.
-func (r RowEvent) ExtractHeaderLabels(labelCol int) []string {
+func (r *RowEvent) ExtractHeaderLabels(labelCol int) []string {
 	hh, _ := sortLabels(labelize(r.Row.Fields[labelCol]))
 	return hh
 }
 
 // Labelize returns a new row event based on labels.
-func (r RowEvent) Labelize(cols []int, labelCol int, labels []string) RowEvent {
+func (r *RowEvent) Labelize(cols []int, labelCol int, labels []string) RowEvent {
 	return RowEvent{
 		Kind:   r.Kind,
 		Deltas: r.Deltas.Labelize(cols, labelCol),
@@ -81,7 +81,7 @@ func (r RowEvent) Labelize(cols []int, labelCol int, labels []string) RowEvent {
 }
 
 // Diff returns true if the row changed.
-func (r RowEvent) Diff(re RowEvent, ageCol int) bool {
+func (r *RowEvent) Diff(re *RowEvent, ageCol int) bool {
 	if r.Kind != re.Kind {
 		return true
 	}
@@ -111,7 +111,7 @@ func NewRowEvents(size int) *RowEvents {
 func NewRowEventsWithEvts(ee ...RowEvent) *RowEvents {
 	re := NewRowEvents(len(ee))
 	for _, e := range ee {
-		re.Add(e)
+		re.Add(&e)
 	}
 
 	return re
@@ -131,13 +131,13 @@ func (r *RowEvents) At(i int) (RowEvent, bool) {
 	return r.events[i], true
 }
 
-func (r *RowEvents) Set(i int, re RowEvent) {
-	r.events[i] = re
+func (r *RowEvents) Set(i int, re *RowEvent) {
+	r.events[i] = *re
 	r.index[re.Row.ID] = i
 }
 
-func (r *RowEvents) Add(re RowEvent) {
-	r.events = append(r.events, re)
+func (r *RowEvents) Add(re *RowEvent) {
+	r.events = append(r.events, *re)
 	r.index[re.Row.ID] = len(r.events) - 1
 }
 
@@ -177,7 +177,7 @@ func (r *RowEvents) Diff(re *RowEvents, ageCol int) bool {
 		return true
 	}
 	for i := range r.events {
-		if r.events[i].Diff(re.events[i], ageCol) {
+		if r.events[i].Diff(&re.events[i], ageCol) {
 			return true
 		}
 	}
@@ -196,9 +196,9 @@ func (r *RowEvents) Clone() *RowEvents {
 }
 
 // Upsert add or update a row if it exists.
-func (r *RowEvents) Upsert(re RowEvent) {
+func (r *RowEvents) Upsert(re *RowEvent) {
 	if idx, ok := r.FindIndex(re.Row.ID); ok {
-		r.events[idx] = re
+		r.events[idx] = *re
 	} else {
 		r.Add(re)
 	}
@@ -266,10 +266,17 @@ func (r *RowEvents) FindIndex(id string) (int, bool) {
 	return i, ok
 }
 
-// Sort rows based on column index and order.
-func (r *RowEvents) Sort(_ string, sortCol int, isDuration, numCol, isCapacity, asc bool) {
+// Sort rows based on column index and order. When isAge is true and every row
+// has a Row.Age timestamp, the AGE column is sorted by those timestamps.
+func (r *RowEvents) Sort(_ string, sortCol int, isDuration, numCol, isCapacity, isAge, asc bool) {
 	if sortCol == -1 || r == nil {
 		return
+	}
+	for i := range r.events {
+		if r.events[i].Row.Age.IsZero() {
+			isAge = false
+			break
+		}
 	}
 
 	// Parse each row's sort key once instead of on every comparison.
@@ -278,6 +285,9 @@ func (r *RowEvents) Sort(_ string, sortCol int, isDuration, numCol, isCapacity, 
 		kk[i].id = r.events[i].Row.ID
 		v := r.events[i].Row.Fields[sortCol]
 		switch {
+		case isAge:
+			// Later creation time means younger, i.e. smaller age, which sorts first.
+			kk[i].n = -r.events[i].Row.Age.UnixNano()
 		case numCol:
 			kk[i].raw, kk[i].num = v, strings.ReplaceAll(v, ",", "")
 		case isDuration:
@@ -288,7 +298,13 @@ func (r *RowEvents) Sort(_ string, sortCol int, isDuration, numCol, isCapacity, 
 			kk[i].raw = v
 		}
 	}
-	sort.Sort(rowSorter{events: r.events, keys: kk, isNumber: numCol, isDuration: isDuration, isCapacity: isCapacity, asc: asc})
+	sort.Sort(rowSorter{
+		events:   r.events,
+		keys:     kk,
+		isNumber: numCol && !isAge,
+		isInt:    isAge || isDuration || isCapacity,
+		asc:      asc,
+	})
 	r.reindex()
 }
 
@@ -314,14 +330,14 @@ type rowSortKey struct {
 
 // rowSorter sorts row events against precomputed sort keys, swapping events
 // and keys in lockstep. Comparisons keep Less semantics, incl. the id
-// tie-break on equal values and ascending/descending order.
+// tie-break on equal values and ascending/descending order. isInt covers
+// age, duration and capacity keys, which all parse to n.
 type rowSorter struct {
-	events     []RowEvent
-	keys       []rowSortKey
-	isNumber   bool
-	isDuration bool
-	isCapacity bool
-	asc        bool
+	events   []RowEvent
+	keys     []rowSortKey
+	isNumber bool
+	isInt    bool
+	asc      bool
 }
 
 func (s rowSorter) Len() int { return len(s.events) }
@@ -338,7 +354,7 @@ func (s rowSorter) Less(i, j int) bool {
 	switch {
 	case s.isNumber:
 		less, tie = sortorder.NaturalLess(k1.num, k2.num), k1.raw == k2.raw
-	case s.isDuration, s.isCapacity:
+	case s.isInt:
 		less, tie = k1.n < k2.n, k1.n == k2.n
 	default:
 		less, tie = sortorder.NaturalLess(k1.raw, k2.raw), k1.raw == k2.raw

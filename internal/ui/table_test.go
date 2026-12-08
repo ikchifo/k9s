@@ -192,7 +192,7 @@ func makeRows(n, cols int) *model1.TableData {
 func withShortRow(d *model1.TableData) *model1.TableData {
 	re, _ := d.RowAt(0)
 	re.Row.Fields = re.Row.Fields[:1]
-	d.SetRow(0, re)
+	d.SetRow(0, &re)
 
 	return d
 }

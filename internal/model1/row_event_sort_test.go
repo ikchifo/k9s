@@ -6,19 +6,22 @@ package model1
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-// sortRefSorter reproduces the original Less-on-raw-fields sorter. It sorts a
+// sortRefSorter reproduces the original lessRow-on-raw-rows sorter. It sorts a
 // clone with the exact pre-key algorithm so tests can assert the key-based
 // Sort yields the very same row order.
 type sortRefSorter struct {
 	ee         []RowEvent
 	index      int
+	isAge      bool
 	isNumber   bool
 	isDuration bool
 	isCapacity bool
@@ -32,7 +35,7 @@ func (s sortRefSorter) Swap(i, j int) {
 }
 
 func (s sortRefSorter) Less(i, j int) bool {
-	less := Less(s.isNumber, s.isDuration, s.isCapacity, s.ee[i].Row.ID, s.ee[j].Row.ID, s.ee[i].Row.Fields[s.index], s.ee[j].Row.Fields[s.index])
+	less := lessRow(s.isAge, s.isNumber, s.isDuration, s.isCapacity, s.index, s.ee[i].Row, s.ee[j].Row)
 	if s.asc {
 		return less
 	}
@@ -57,15 +60,20 @@ func TestSortMatchesLessSort(t *testing.T) {
 	modes := []struct {
 		name       string
 		col        int
+		isAge      bool
 		isNumber   bool
 		isDuration bool
 		isCapacity bool
+		dropAge    bool
 	}{
-		{"string", 5, false, false, false},
-		{"number", 3, true, false, false},
-		{"duration", 2, false, true, false},
-		{"capacity", 4, false, false, true},
+		{"string", 5, false, false, false, false, false},
+		{"number", 3, false, true, false, false, false},
+		{"duration", 2, false, false, true, false, false},
+		{"capacity", 4, false, false, false, true, false},
+		{"age", 2, true, false, true, false, false},
+		{"age-fallback", 2, true, false, true, false, true},
 	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	for seed := range 25 {
 		rng := rand.New(rand.NewSource(int64(seed))) //nolint:gosec // deterministic fixture data
@@ -86,18 +94,33 @@ func TestSortMatchesLessSort(t *testing.T) {
 					pick(rng, sortValuePools["capacity"]),
 					pick(rng, sortValuePools["string"]),
 				},
+				// A small range of seconds forces equal timestamps and id tie-breaks.
+				Age: base.Add(time.Duration(rng.Intn(20)) * time.Second),
 			}})
 		}
 
 		for _, m := range modes {
+			rows := ee
+			if m.dropAge && len(ee) > 0 {
+				rows = slices.Clone(ee)
+				rows[0].Row.Age = time.Time{}
+			}
 			for _, asc := range []bool{true, false} {
-				got := NewRowEventsWithEvts(ee...)
-				ref := NewRowEventsWithEvts(ee...)
-				refSorter := sortRefSorter{ee: ref.events, index: m.col, isNumber: m.isNumber, isDuration: m.isDuration, isCapacity: m.isCapacity, asc: asc}
+				got := NewRowEventsWithEvts(rows...)
+				ref := NewRowEventsWithEvts(rows...)
+				refSorter := sortRefSorter{
+					ee:         ref.events,
+					index:      m.col,
+					isAge:      m.isAge && !m.dropAge,
+					isNumber:   m.isNumber,
+					isDuration: m.isDuration,
+					isCapacity: m.isCapacity,
+					asc:        asc,
+				}
 				sort.Sort(refSorter)
 				ref.reindex()
 
-				got.Sort("", m.col, m.isDuration, m.isNumber, m.isCapacity, asc)
+				got.Sort("", m.col, m.isDuration, m.isNumber, m.isCapacity, m.isAge, asc)
 
 				assert.Equal(t, ref.events, got.events, "seed=%d mode=%s asc=%t", seed, m.name, asc)
 				assert.Equal(t, ref.index, got.index, "seed=%d mode=%s asc=%t", seed, m.name, asc)
@@ -156,7 +179,7 @@ func benchSort(b *testing.B, col int, isDuration, isNumber, isCapacity bool) {
 		b.StopTimer()
 		re := NewRowEventsWithEvts(ee...)
 		b.StartTimer()
-		re.Sort("", col, isDuration, isNumber, isCapacity, true)
+		re.Sort("", col, isDuration, isNumber, isCapacity, false, true)
 	}
 }
 

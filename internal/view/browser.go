@@ -136,7 +136,6 @@ func (b *Browser) suggestFilter() model.SuggestionFunc {
 			return b.App().filterHistory.List()
 		}
 
-		s = strings.ToLower(s)
 		for _, h := range b.App().filterHistory.List() {
 			if s == h {
 				continue
@@ -315,6 +314,9 @@ func (b *Browser) Name() string { return b.meta.Kind }
 
 // SetContextFn populates a custom context.
 func (b *Browser) SetContextFn(f ContextFunc) { b.contextFn = f }
+
+// GetContextFn returns the current context function.
+func (b *Browser) GetContextFn() ContextFunc { return b.contextFn }
 
 // GetTable returns the underlying table.
 func (b *Browser) GetTable() *Table { return b.Table }
